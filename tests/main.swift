@@ -559,6 +559,18 @@ do {
         checkMeter(field.alignmentRect(forFrame: field.frame).width + 0.5 >= textWidth,
                    "expanded Qoder notch must fit both the credits and expiry text")
     }
+    let narrowQoder = NotchDetailCell(frame: NSRect(x: 0, y: 0, width: 101, height: 46))
+    narrowQoder.apply(credits, width: 101, balanceOnly: false)
+    narrowQoder.layoutSubtreeIfNeeded()
+    let narrowFields = narrowQoder.subviews.compactMap { $0 as? NSTextField }.filter {
+        !$0.isHidden && ($0.stringValue.hasPrefix("2089/2100") || $0.stringValue == "exp 27d")
+    }
+    checkMeter(narrowFields.count == 2, "three-column Qoder notch must show credits and expiry")
+    for field in narrowFields {
+        let textWidth = field.stringValue.size(withAttributes: [.font: field.font!]).width
+        checkMeter(field.alignmentRect(forFrame: field.frame).width + 0.5 >= textWidth,
+                   "three-column Qoder notch must not clip the credits or expiry")
+    }
     for view in [row, notch, compact, ring] as [NSView] {
         let tip = view.toolTip ?? ""
         checkMeter(tip.contains("2089/2100 left") && tip.contains("pro")
@@ -608,6 +620,36 @@ guard createdWindowCount == 3 else {
         stderr
     )
     exit(1)
+}
+
+do {
+    let defaults = UserDefaults.standard
+    let selectionKey = "compactProviderIDs"
+    let previous = defaults.object(forKey: selectionKey)
+    defer { defaults.set(previous, forKey: selectionKey) }
+
+    let failedCodex = Provider(id: "codex", name: "Codex", kind: "balance", ok: false,
+                               pct: nil, value: "—", detail: "err: URLError", tone: nil,
+                               wins: [], cval: nil)
+    let failedSpark = Provider(id: "spark", name: "Spark", kind: "balance", ok: false,
+                               pct: nil, value: "—", detail: "err: URLError", tone: nil,
+                               wins: [], cval: nil)
+    let offline = Payload(updated: "12:00", providers: [failedCodex, failedSpark, compactGLM])
+    defaults.set(["glm"], forKey: selectionKey)
+    checkMeter(subject.compactProviders(offline, applyingSelection: false).map(\.id) == ["codex", "glm"],
+               "startup fetch failure should leave Codex selectable without discovering a Spark plan")
+    defaults.set(["codex", "glm"], forKey: selectionKey)
+    checkMeter(subject.compactProviders(offline).map(\.id) == ["codex", "glm"],
+               "a saved Codex selection must survive a failed quota request")
+    subject.renderNotchDetails(offline)
+    guard let cell = subject.notchDetailCells["codex"] else {
+        fatalError("expanded panel must reserve the configured Codex slot when offline")
+    }
+    checkMeter(visibleMeterLabels(cell).contains("—") && cell.alphaValue < 1,
+               "a failed fetch with no cache should show a dimmed unknown quota")
+    subject.renderNotchDetails(Payload(updated: "12:01", providers: [compactCodex, compactGLM]))
+    checkMeter(visibleMeterLabels(cell).contains("5h 96% 2.5h") && cell.alphaValue == 1,
+               "Codex should recover in its original slot after the next successful fetch")
 }
 
 let insightClaude = Provider(

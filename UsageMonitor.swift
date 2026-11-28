@@ -720,6 +720,7 @@ final class NotchDetailCell: NSView {
     private var valueDetailBaseline: NSLayoutConstraint!
     private var detailFullTrailing: NSLayoutConstraint!
     private var detailSplitTrailing: NSLayoutConstraint!
+    private let detailGap: CGFloat = 5
     private var meterW: CGFloat = 96
 
     override init(frame: NSRect) {
@@ -770,7 +771,7 @@ final class NotchDetailCell: NSView {
         detailFullTrailing = detailLabel.trailingAnchor.constraint(
             equalTo: trailingAnchor, constant: -8)
         detailSplitTrailing = detailLabel.trailingAnchor.constraint(
-            lessThanOrEqualTo: secondaryDetailLabel.leadingAnchor, constant: -5)
+            lessThanOrEqualTo: secondaryDetailLabel.leadingAnchor, constant: -detailGap)
         NSLayoutConstraint.activate([
             cellWidth,
             heightAnchor.constraint(equalToConstant: 46),
@@ -820,6 +821,14 @@ final class NotchDetailCell: NSView {
         let splitsSecondary = !balanceOnly && !secondaryText.trailing.isEmpty
         detailLabel.stringValue = balanceOnly ? compactBalanceDetail : secondaryText.leading
         secondaryDetailLabel.stringValue = splitsSecondary ? secondaryText.trailing : ""
+        if p.id == "qoder", splitsSecondary, detailLabel.stringValue.hasSuffix(" left") {
+            let creditsWidth = detailLabel.stringValue.size(withAttributes: [.font: detailLabel.font!]).width
+            let expiryWidth = secondaryDetailLabel.stringValue.size(
+                withAttributes: [.font: secondaryDetailLabel.font!]).width
+            if creditsWidth + expiryWidth + detailGap > meterW {
+                detailLabel.stringValue = String(detailLabel.stringValue.dropLast(" left".count))
+            }
+        }
         detailFullTrailing.isActive = !splitsSecondary
         detailSplitTrailing.isActive = splitsSecondary
         secondaryDetailLabel.isHidden = !splitsSecondary
@@ -1571,7 +1580,7 @@ final class App: NSObject, NSApplicationDelegate {
         mode = mode == "list" ? "ring" : mode == "ring" ? "bar" : "list"
         UserDefaults.standard.set(mode, forKey: "viewMode")
         modeBtn.title = modeIcon()
-        if let l = last { render(l) } else { refresh() }
+        if last != nil { renderCurrent() } else { refresh() }
         updateNotchWingVisibility()
     }
 
@@ -1638,12 +1647,12 @@ final class App: NSObject, NSApplicationDelegate {
                   let bid = b.identifier?.rawValue else { continue }
             b.state = shown.contains(bid) ? .on : .off
         }
-        render(payload)
+        renderCurrent()
     }
 
     @objc func resetProviders() {
         UserDefaults.standard.removeObject(forKey: "compactProviderIDs")
-        if let payload = last { render(payload) }
+        renderCurrent()
     }
 
     func refresh() {
@@ -1689,12 +1698,17 @@ final class App: NSObject, NSApplicationDelegate {
             if !p.ok, let cached = lastGood[p.id] { staleIDs.insert(p.id); return cached }
             return p
         }
-        let mergedPayload = Payload(updated: payload.updated, providers: merged)
-        last = mergedPayload
+        last = Payload(updated: payload.updated, providers: merged)
         updatedLabel.stringValue = payload.updated
+        renderCurrent()
+    }
+
+    // 设置或视图变化只刷新界面，保留上次取数的状态。
+    func renderCurrent() {
+        guard let payload = last else { return }
         if isNotchPinned {
-            renderNotchWings(mergedPayload)
-            renderNotchDetails(mergedPayload)
+            renderNotchWings(payload)
+            renderNotchDetails(payload)
             listStack.isHidden = true
             ringStack.isHidden = true
             notchDetailStack.isHidden = false
@@ -1709,9 +1723,9 @@ final class App: NSObject, NSApplicationDelegate {
             return
         }
         let compact = mode == "ring" || mode == "bar"
-        if mode == "ring" { renderRings(mergedPayload) }
-        else if mode == "bar" { renderBars(mergedPayload) }
-        else { renderList(mergedPayload) }
+        if mode == "ring" { renderRings(payload) }
+        else if mode == "bar" { renderBars(payload) }
+        else { renderList(payload) }
         // NSStackView 自动把 hidden 的 arranged subview 移出布局
         listStack.isHidden = compact
         ringStack.isHidden = !compact
@@ -1745,15 +1759,14 @@ final class App: NSObject, NSApplicationDelegate {
         }
     }
 
-    // 旧数据兜底: apply() 正常渲染后, 整体降低 alpha + tooltip 标注 (apply 每轮重置 tooltip, 不会重复累积)
-    func applyStale(_ cell: NSView, id: String) {
-        if staleIDs.contains(id) {
+    func applyProviderStatus(_ cell: NSView, provider: Provider) {
+        if staleIDs.contains(provider.id) {
             cell.alphaValue = 0.32
             if let tip = cell.toolTip, !tip.isEmpty, !tip.contains("⚠") {
                 cell.toolTip = tip + "  · ⚠旧数据"
             }
         } else {
-            cell.alphaValue = 1
+            cell.alphaValue = provider.ok ? 1 : 0.55
         }
     }
 
@@ -1877,7 +1890,7 @@ final class App: NSObject, NSApplicationDelegate {
                         return c
                     }()
                     cell.apply(p, width: cellWidths[column], balanceOnly: isBalanceOnly(p))
-                    applyStale(cell, id: p.id)
+                    applyProviderStatus(cell, provider: p)
                     row.addArrangedSubview(cell)
                 } else {
                     let spacer = NSView()
@@ -1943,7 +1956,7 @@ final class App: NSObject, NSApplicationDelegate {
                 return r
             }()
             r.apply(p, totalWidth: contentW)
-            applyStale(r, id: p.id)
+            applyProviderStatus(r, provider: p)
         }
     }
 
@@ -1952,12 +1965,16 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     func compactProviders(_ payload: Payload, applyingSelection: Bool = true) -> [Provider] {
-        let available = payload.providers.filter { $0.ok || !($0.wins ?? []).isEmpty }
-        guard applyingSelection else { return available }
-        let byID = Dictionary(uniqueKeysWithValues: available.map { ($0.id, $0) })
         let selected = compactSelection()
+        // 采集器已剔除未配置的来源。Spark 是可选额度池，共用请求失败会带来一个未确认的条目。
+        let choices = payload.providers.filter {
+            $0.id != "spark" || $0.ok || !($0.wins ?? []).isEmpty || selected.contains($0.id)
+        }
+        guard applyingSelection else { return choices }
+        let byID = Dictionary(uniqueKeysWithValues: choices.map { ($0.id, $0) })
         let picked = selected.compactMap { byID[$0] }
-        return Array((picked.isEmpty ? available : picked).prefix(4))
+        let shown = picked.isEmpty ? choices.filter { $0.ok || !($0.wins ?? []).isEmpty } : picked
+        return Array(shown.prefix(4))
     }
 
     func currentCompactWidth() -> CGFloat {
@@ -2108,7 +2125,7 @@ final class App: NSObject, NSApplicationDelegate {
         }()
         cell.showsPopover = false
         cell.apply(p)
-        applyStale(cell, id: p.id)
+        applyProviderStatus(cell, provider: p)
         stack.addArrangedSubview(cell)
     }
 
@@ -2126,7 +2143,7 @@ final class App: NSObject, NSApplicationDelegate {
         }()
         cell.showsPopover = true
         cell.apply(p)
-        applyStale(cell, id: p.id)
+        applyProviderStatus(cell, provider: p)
         stack.addArrangedSubview(cell)
     }
 
@@ -2155,7 +2172,7 @@ final class App: NSObject, NSApplicationDelegate {
                 return c
             }()
             cell.apply(p)
-            applyStale(cell, id: p.id)
+            applyProviderStatus(cell, provider: p)
             rs.addArrangedSubview(cell)
         }
     }
@@ -2174,7 +2191,7 @@ final class App: NSObject, NSApplicationDelegate {
             return c
         }()
         cell.apply(p)
-        applyStale(cell, id: p.id)
+        applyProviderStatus(cell, provider: p)
         return cell
     }
 }
