@@ -156,6 +156,10 @@ func notchDetailSecondary(_ provider: Provider) -> NotchDetailSecondaryText {
             }
         }
     }
+    if provider.id == "qoder" {
+        let expiry = parts.dropFirst().first { $0.hasPrefix("exp ") } ?? ""
+        return NotchDetailSecondaryText(leading: usage, trailing: expiry)
+    }
     guard provider.id == "claude" else {
         return NotchDetailSecondaryText(leading: usage, trailing: "")
     }
