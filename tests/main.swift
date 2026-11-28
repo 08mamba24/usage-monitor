@@ -538,22 +538,32 @@ do {
 
     let credits = Provider(
         id: "qoder", name: "Qoder", kind: "percent", ok: true,
-        pct: 25, value: "cr 25%", detail: "153/400 left · pro · exp 2d · promo 10%",
-        tone: nil, wins: [Win(label: "cr", pct: 25, reset: nil, tone: nil)], cval: nil)
+        pct: 1, value: "cr 1%", detail: "2089/2100 left · pro · exp 27d · promo 10%",
+        tone: nil, wins: [Win(label: "cr", pct: 1, reset: nil, tone: nil)], cval: nil)
     row.apply(credits, totalWidth: 240)
     notch.apply(credits, width: 112, balanceOnly: false)
     compact.apply(credits)
     ring.apply(credits)
-    checkMeter(visibleMeterLabels(row).contains("75%")
-               && visibleMeterLabels(notch).contains("75%")
+    checkMeter(visibleMeterLabels(row).contains("99%")
+               && visibleMeterLabels(notch).contains("99%")
                && visibleMeterLabels(row).contains(credits.detail)
-               && visibleMeterLabels(notch).contains("153/400 left"),
-               "remaining credit counts, plan, expiry and unrelated percentages should be preserved")
+               && visibleMeterLabels(notch).contains("2089/2100 left")
+               && visibleMeterLabels(notch).contains("exp 27d"),
+               "expanded Qoder notch must show the remaining credits and expiry without hovering")
+    notch.layoutSubtreeIfNeeded()
+    let detailFields = notch.subviews.compactMap { $0 as? NSTextField }.filter {
+        !$0.isHidden && ["2089/2100 left", "exp 27d"].contains($0.stringValue)
+    }
+    for field in detailFields {
+        let textWidth = field.stringValue.size(withAttributes: [.font: field.font!]).width
+        checkMeter(field.alignmentRect(forFrame: field.frame).width + 0.5 >= textWidth,
+                   "expanded Qoder notch must fit both the credits and expiry text")
+    }
     for view in [row, notch, compact, ring] as [NSView] {
         let tip = view.toolTip ?? ""
-        checkMeter(tip.contains("153/400 left") && tip.contains("pro")
-                   && tip.contains("exp 2d") && tip.contains("promo 10%")
-                   && tip.contains("75%") && !tip.contains("cr "),
+        checkMeter(tip.contains("2089/2100 left") && tip.contains("pro")
+                   && tip.contains("exp 27d") && tip.contains("promo 10%")
+                   && tip.contains("99%") && !tip.contains("cr "),
                    "formatting must not invert unrelated metadata percentages or remaining counts")
     }
 
